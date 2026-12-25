@@ -324,7 +324,14 @@
       var st = isOwner()
         ? '<select data-change="batch-status" data-id="' + esc(b.id) + '" aria-label="Статус партии"><option value="склад"' + (b.status === 'склад' ? ' selected' : '') + '>на складе</option><option value="путь"' + (b.status === 'путь' ? ' selected' : '') + '>в пути</option></select>'
         : esc(b.status === 'путь' ? 'в пути' : 'на складе');
-      return '<tr><td>' + esc(b.product) + '</td><td>' + esc(C.monthLabel(b.month)) + (b.opening ? ' <span class="hint">(нач. остаток)</span>' : '') + '</td><td>' + fmt(b.cost) + '</td><td>' + fmt(x.qty) + '</td><td>' + fmt(x.value) + '</td><td>' + st + '</td>' +
+      var soldBefore = Math.max(0, C.num(b.qty) - x.qty);
+      var qtyTitle = soldBefore > 0
+        ? 'Остаток на конец месяца. Из партии ' + fmt(b.qty) + ' шт уже списано ' + fmt(soldBefore) + ' шт'
+        : 'Количество в партии, шт';
+      var qtyCell = isOwner()
+        ? '<input type="number" step="1" min="0" inputmode="numeric" data-change="batch-qty" data-id="' + esc(b.id) + '" data-rem="' + x.qty + '" value="' + x.qty + '" aria-label="Количество, шт" title="' + esc(qtyTitle) + '" style="width:82px;text-align:right">'
+        : fmt(x.qty);
+      return '<tr><td>' + esc(b.product) + '</td><td>' + esc(C.monthLabel(b.month)) + (b.opening ? ' <span class="hint">(нач. остаток)</span>' : '') + '</td><td>' + fmt(b.cost) + '</td><td>' + qtyCell + '</td><td>' + fmt(x.value) + '</td><td>' + st + '</td>' +
         '<td>' + (isOwner() ? '<button class="btn ghost sm" type="button" data-act="del-batch" data-id="' + esc(b.id) + '" aria-label="Удалить партию">' + ICON_X + '</button>' : '') + '</td></tr>';
     };
     h += '<div class="card"><h2>Деньги в товаре</h2><div class="tbl-wrap"><table><thead><tr><th>Товар</th><th>Закуплено</th><th>Руб/шт</th><th>Шт</th><th>Руб</th><th>Статус</th><th></th></tr></thead><tbody>' +
@@ -333,7 +340,7 @@
       '<tr class="section"><td colspan="7">Товары в пути</td></tr>' +
       (mg.transit.length ? mg.transit.map(batchRow).join('') : '<tr><td colspan="7" class="left">Ничего в пути</td></tr>') +
       '<tr class="total"><td>ИТОГО</td><td></td><td></td><td></td><td>' + fmt(mg.total) + '</td><td></td><td></td></tr></tbody></table></div>' +
-      '<p class="hint">Остаток считается по порядку закупок: сначала списываются самые ранние партии. Товар «в пути» в продажи не попадает, пока вы не переведёте его «на склад».</p></div>';
+      '<p class="hint">Количество (шт) можно менять прямо в таблице — пересчитаются остатки, сумма закупки и баланс инвестора. Остаток считается по порядку закупок: сначала списываются самые ранние партии. Товар «в пути» в продажи не попадает, пока вы не переведёте его «на склад».</p></div>';
 
     // Движение остатков за месяц: проданное списывается автоматически
     var mv = C.stockMovement(d, key);
@@ -892,6 +899,31 @@
       if (!isOwner()) return;
       var id = el.getAttribute('data-id'), val = el.value === 'путь' ? 'путь' : 'склад';
       mutate(function (d) { d.ledger.batches.forEach(function (b) { if (b.id === id) b.status = val; }); }, ['ledger'], 'Статус обновлён', 'Смена статуса партии');
+    },
+    'batch-qty': function (el) {
+      if (!isOwner()) return;
+      var id = el.getAttribute('data-id');
+      var oldRem = C.num(el.getAttribute('data-rem'));
+      var raw = String(el.value || '').trim();
+      var b = state.data.ledger.batches.filter(function (x) { return x.id === id; })[0];
+      if (!b) return;
+      if (raw === '' || isNaN(C.num(raw))) { toast('Введите целое количество (шт)', 'err'); el.value = oldRem; return; }
+      var newRem = Math.round(C.num(raw));
+      if (newRem < 0) { toast('Количество не может быть отрицательным', 'err'); el.value = oldRem; return; }
+      var oldQty = C.num(b.qty);
+      var soldBefore = Math.max(0, oldQty - oldRem);
+      var newQty = newRem + soldBefore;
+      if (newQty <= 0) { toast('Количество в партии должно быть больше 0. Чтобы убрать партию, нажмите «×».', 'err'); el.value = oldRem; return; }
+      if (Math.abs(newQty - oldQty) < 1e-9) { el.value = oldRem; return; }
+      mutate(function (d) {
+        d.ledger.batches.forEach(function (x) { if (x.id === id) x.qty = newQty; });
+        d.ledger.corrections.forEach(function (c) {
+          if (c.kind === 'batch' && c.batchId === id) {
+            c.qty = newQty;
+            c.amount = (C.num(c.oldCost) - C.num(c.newCost)) * newQty;
+          }
+        });
+      }, ['ledger'], 'Количество обновлено: ' + fmt(oldRem) + ' → ' + fmt(newRem) + ' шт' + (soldBefore > 0 ? ' (в партии ' + fmt(newQty) + ' шт)' : ''), 'Количество партии ' + b.product + ': ' + oldQty + ' → ' + newQty);
     }
   };
 
